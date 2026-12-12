@@ -44,6 +44,13 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(result.latest.time, datetime(2026, 11, 1, tzinfo=UTC))
         with self.assertRaises(AemetFormatError):
             parse_observations(xml, "9999X")
+        odd = xml.replace("<temperatura>6.4<", "<temperatura>n/d<").replace(
+            '<periodo utc="2026-10-31T23:00:00">', '<periodo utc="nope">'
+        )
+        result = parse_observations(odd, "9263D")
+        self.assertEqual(len(result.readings), 1)
+        self.assertIsNone(result.latest.temperature)
+        self.assertEqual(result.latest.wind_direction, "C")
 
     def test_today_and_completed_days_use_id_c(self) -> None:
         today = """<root><elaborado utc="2026-10-31T23:44:14"/>
@@ -161,6 +168,25 @@ class SavedAemetDocumentTests(unittest.TestCase):
             MADRID,
         )
         self.assertEqual(trace.hours[0].precipitation, 0)
+        fixture = (folder / "fixtures_hourly_forecast.xml").read_bytes()
+        odd = parse_hourly_forecast(
+            fixture.replace(b'<precipitacion periodo="19">0<', b'<precipitacion periodo="19">??<', 1)
+            .replace(b'<dia fecha="', b'<dia fecha="x', 1),
+            "31201",
+            MADRID,
+        )
+        self.assertEqual(len(odd.hours), len(hourly.hours) - sum(
+            hour.time.astimezone(MADRID).date() == hourly.hours[0].time.astimezone(MADRID).date()
+            for hour in hourly.hours
+        ))
+        unreadable = parse_hourly_forecast(
+            fixture.replace(b'<precipitacion periodo="19">0<', b'<precipitacion periodo="19">??<', 1),
+            "31201",
+            MADRID,
+        )
+        self.assertEqual(len(unreadable.hours), len(hourly.hours))
+        self.assertIsNone(unreadable.hours[0].precipitation)
+        self.assertIsNotNone(unreadable.hours[0].condition)
         self.assertEqual(len(daily.days), 7)
         self.assertEqual(daily.days[1].minimum_humidity, 55)
         self.assertEqual(len(warnings.items), 0)

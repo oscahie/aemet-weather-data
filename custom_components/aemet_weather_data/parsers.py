@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
+import logging
 import re
 import unicodedata
 from urllib.parse import urlparse
@@ -26,6 +27,9 @@ from .models import (
 
 class AemetFormatError(ValueError):
     """AEMET returned an unexpected or invalid document."""
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _BEARINGS = {
@@ -68,8 +72,10 @@ def _number(value: str | None) -> float | None:
         return 0.0
     try:
         return float(value.strip().replace(",", "."))
-    except ValueError as err:
-        raise AemetFormatError("Invalid numeric value") from err
+    except ValueError:
+        # One odd value must not discard the rest of the document.
+        _LOGGER.debug("Ignoring unreadable AEMET value %r", value)
+        return None
 
 
 def _integer(value: str | None) -> int | None:
@@ -148,11 +154,16 @@ def parse_observations(xml: str | bytes, station_id: str) -> Observations:
     generated_at = _utc(root.find("elaborado").get("utc") if root.find("elaborado") is not None else None)
     readings: list[Observation] = []
     for item in station.findall("periodo"):
+        try:
+            when = _utc(item.get("utc"))
+        except AemetFormatError:
+            _LOGGER.debug("Ignoring AEMET observation without a valid time")
+            continue
         wind, bearing = _direction(item.findtext("dir_viento"))
         gust, gust_bearing = _direction(item.findtext("dir_racha"))
         readings.append(
             Observation(
-                time=_utc(item.get("utc")),
+                time=when,
                 temperature=_number(item.findtext("temperatura")),
                 wind_speed=_number(item.findtext("vel_viento")),
                 wind_direction=wind,
@@ -188,10 +199,13 @@ def parse_daily_observations(xml: str | bytes, station_id: str) -> DailyObservat
     root = _root(xml)
     station = _station(root, station_id)
     generated_at = _utc(root.find("elaborado").get("utc") if root.find("elaborado") is not None else None)
-    days = tuple(sorted(
-        (_summary(item, _day(item.get("local"))) for item in station.findall("periodo")),
-        key=lambda item: item.date,
-    ))
+    summaries: list[DaySummary] = []
+    for item in station.findall("periodo"):
+        try:
+            summaries.append(_summary(item, _day(item.get("local"))))
+        except AemetFormatError:
+            _LOGGER.debug("Ignoring AEMET daily summary without a valid date")
+    days = tuple(sorted(summaries, key=lambda item: item.date))
     if not days:
         raise AemetFormatError("No daily observations")
     return DailyObservations(station_id, _text(station.get("nombre")) or station_id, generated_at, days)
@@ -249,7 +263,11 @@ def parse_hourly_forecast(xml: str | bytes, city_id: str, zone: ZoneInfo) -> Hou
         "precipitacion", "nieve", "viento", "racha_max",
     }
     for day_element in root.findall("./prediccion/dia"):
-        day = _day(day_element.get("fecha"))
+        try:
+            day = _day(day_element.get("fecha"))
+        except AemetFormatError:
+            _LOGGER.debug("Ignoring AEMET forecast day without a valid date")
+            continue
         data: dict[tuple[int, int], dict[str, ET.Element]] = defaultdict(dict)
         ordinal: dict[tuple[str, str], int] = defaultdict(int)
         for element in day_element:
@@ -320,13 +338,18 @@ def parse_daily_forecast(xml: str | bytes, city_id: str, zone: ZoneInfo) -> Dail
     issued_at = _issued(root, zone)
     days: list[DailyForecast] = []
     for item in root.findall("./prediccion/dia"):
+        try:
+            day = _day(item.get("fecha"))
+        except AemetFormatError:
+            _LOGGER.debug("Ignoring AEMET forecast day without a valid date")
+            continue
         wind = _preferred(item, "viento")
         wind_direction, wind_bearing = _direction(wind.findtext("direccion") if wind is not None else None)
         temperature = item.find("temperatura")
         apparent = item.find("sens_termica")
         humidity = item.find("humedad_relativa")
         days.append(DailyForecast(
-            date=_day(item.get("fecha")),
+            date=day,
             condition=_condition(_preferred(item, "estado_cielo")),
             maximum_temperature=_number(temperature.findtext("maxima")) if temperature is not None else None,
             minimum_temperature=_number(temperature.findtext("minima")) if temperature is not None else None,
