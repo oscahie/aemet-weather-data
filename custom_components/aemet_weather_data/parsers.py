@@ -64,6 +64,8 @@ def _text(value: str | None) -> str:
 def _number(value: str | None) -> float | None:
     if value is None or not value.strip():
         return None
+    if value.strip() == "Ip":  # AEMET: "inapreciable", a trace below 0.1 mm
+        return 0.0
     try:
         return float(value.strip().replace(",", "."))
     except ValueError as err:

@@ -153,6 +153,14 @@ class SavedAemetDocumentTests(unittest.TestCase):
         self.assertEqual(len(hourly.probability_windows), 8)
         self.assertEqual(sum(hour.condition == "partlycloudy" for hour in hourly.hours), 14)
         self.assertNotIn(None, (hour.condition for hour in hourly.hours))
+        trace = parse_hourly_forecast(
+            (folder / "fixtures_hourly_forecast.xml").read_bytes().replace(
+                b'<precipitacion periodo="19">0<', b'<precipitacion periodo="19">Ip<', 1
+            ),
+            "31201",
+            MADRID,
+        )
+        self.assertEqual(trace.hours[0].precipitation, 0)
         self.assertEqual(len(daily.days), 7)
         self.assertEqual(daily.days[1].minimum_humidity, 55)
         self.assertEqual(len(warnings.items), 0)
